@@ -33,6 +33,7 @@ class MarketSnapshot:
     funding_rate_hourly: float = 0.0
     is_perp: bool = True
     volume_24h_usd: float = 0.0
+    sz_decimals: int = 4
 
 
 def _http_json(url: str, payload: Any = None, timeout: int = 15) -> Any:
@@ -79,10 +80,12 @@ def fetch_hyperliquid_meta_and_ctxs() -> dict[str, dict[str, float]]:
         except (TypeError, ValueError):
             continue
         if math.isfinite(mark) and mark > 0.0:
+            sz_dec = int(meta.get("szDecimals") if meta.get("szDecimals") is not None else 4)
             out[coin] = {
                 "mark_price": mark,
                 "funding_rate_hourly": funding if math.isfinite(funding) else 0.0,
                 "volume_24h_usd": vol24 if math.isfinite(vol24) else 0.0,
+                "sz_decimals": max(0, min(6, sz_dec)),
             }
     return out
 
@@ -187,6 +190,7 @@ def fetch_market_snapshots(symbols: tuple[str, ...], lookback_hours: int = 72) -
                 funding_rate_hourly=info["funding_rate_hourly"],
                 is_perp=True,
                 volume_24h_usd=info["volume_24h_usd"],
+                sz_decimals=int(info.get("sz_decimals", 4)),
             )
 
     if spot_syms:

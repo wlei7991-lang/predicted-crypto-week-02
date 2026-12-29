@@ -85,9 +85,11 @@ class TradingRunner:
         qty_float: float,
         exact_qty_text: str | None = None,
         use_notional: float | None = None,
+        sz_decimals: int = 4,
     ) -> dict[str, Any] | None:
-        """Submit a tagged market order, halving size up to 2 times on HTTP 422."""
+        """Submit a tagged market order, adapting qty_increment or halving size on HTTP 422."""
         scale = 1.0
+        cur_decimals = max(0, min(6, sz_decimals))
         for attempt in range(3):
             coid = self.next_order_id()
             try:
@@ -105,7 +107,7 @@ class TradingRunner:
                     if exact_qty_text is not None and attempt == 0:
                         q_str = exact_qty_text.lstrip("-")
                     else:
-                        q_str = format_qty(qty_float * scale)
+                        q_str = format_qty(qty_float * scale, decimals=cur_decimals)
                     if float(q_str) <= 0.0:
                         return None
                     res = self.client.place_market_order(
@@ -127,8 +129,24 @@ class TradingRunner:
             except RuntimeError as exc:
                 msg = str(exc)
                 print(f"[{_utc_now_str()}] WARN {symbol} attempt={attempt + 1} refused: {msg}", file=sys.stderr)
+                if "qty_increment" in msg:
+                    # Parse venue's required step increment (e.g. "0.0001") and re-quantize
+                    try:
+                        body_start = msg.find("{")
+                        if body_start != -1:
+                            err_doc = json.loads(msg[body_start:])
+                            inc = str((err_doc.get("details") or {}).get("increment") or "")
+                            if "." in inc:
+                                cur_decimals = len(inc.split(".", 1)[1].rstrip("0"))
+                            elif inc.isdigit():
+                                cur_decimals = 0
+                            exact_qty_text = None
+                            continue
+                    except Exception:
+                        pass
                 if "HTTP 422" in msg or "HTTP 400" in msg:
                     scale *= 0.5
+                    exact_qty_text = None
                     continue
                 return None
             except OSError as exc:
@@ -263,14 +281,18 @@ class TradingRunner:
             elif delta_notional > 0.0:
                 if is_perp:
                     qty_float = delta_notional / snap.mark_price
-                    res = self._submit_with_retry(symbol=sym, side="buy", qty_float=qty_float)
+                    res = self._submit_with_retry(
+                        symbol=sym, side="buy", qty_float=qty_float, sz_decimals=snap.sz_decimals
+                    )
                 else:
                     res = self._submit_with_retry(symbol=sym, side="buy", qty_float=0.0, use_notional=delta_notional)
             else:
                 qty_float = abs(delta_notional) / snap.mark_price
                 if not is_perp and pos is not None:
                     qty_float = min(abs(cur_qty), qty_float)
-                res = self._submit_with_retry(symbol=sym, side="sell", qty_float=qty_float)
+                res = self._submit_with_retry(
+                    symbol=sym, side="sell", qty_float=qty_float, sz_decimals=snap.sz_decimals
+                )
 
             if res is not None:
                 traded_any = True
